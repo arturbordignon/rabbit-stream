@@ -313,6 +313,71 @@ class StreamConnectionTest extends TestCase
         self::assertNull((new \ReflectionProperty($connection, 'serverCloseReason'))->getValue($connection));
     }
 
+    public function testSecondConnectWhileConnectedThrowsAndKeepsTheOpenSocket(): void
+    {
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errorCode, $errorMessage);
+        self::assertIsResource($server, "Cannot listen: {$errorMessage} ({$errorCode})");
+        $port = (int) substr((string) strrchr((string) stream_socket_get_name($server, false), ':'), 1);
+        $connection = new StreamConnection('127.0.0.1', $port, socketTimeout: 0.5);
+        $streamProperty = new \ReflectionProperty($connection, 'stream');
+
+        try {
+            $connection->connect();
+            $first = $streamProperty->getValue($connection);
+            self::assertIsResource($first);
+
+            try {
+                $connection->connect();
+                self::fail('Expected ConnectionException for a second connect()');
+            } catch (ConnectionException $e) {
+                self::assertStringContainsString('Already connected to 127.0.0.1:' . $port, $e->getMessage());
+            }
+
+            // The first socket is still the one in use, and no second one was dialed.
+            self::assertSame($first, $streamProperty->getValue($connection));
+            // A closed resource reports the type "Unknown".
+            self::assertSame('stream', get_resource_type($first));
+            self::assertTrue($connection->isConnected());
+            $accepted = stream_socket_accept($server, 0.5);
+            self::assertIsResource($accepted);
+            self::assertFalse(@stream_socket_accept($server, 0.2));
+            fclose($accepted);
+        } finally {
+            $connection->close();
+            fclose($server);
+        }
+    }
+
+    public function testConnectAfterADetectedLossClosesTheOldSocketBeforeDialing(): void
+    {
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errorCode, $errorMessage);
+        self::assertIsResource($server, "Cannot listen: {$errorMessage} ({$errorCode})");
+        $port = (int) substr((string) strrchr((string) stream_socket_get_name($server, false), ':'), 1);
+        $connection = new StreamConnection('127.0.0.1', $port, socketTimeout: 0.5);
+        $streamProperty = new \ReflectionProperty($connection, 'stream');
+
+        try {
+            $connection->connect();
+            $old = $streamProperty->getValue($connection);
+            self::assertIsResource($old);
+            // What markDisconnected() leaves after a select error: not connected,
+            // but the socket is still held.
+            (new \ReflectionProperty($connection, 'connected'))->setValue($connection, false);
+
+            $connection->connect();
+
+            $new = $streamProperty->getValue($connection);
+            self::assertIsResource($new);
+            self::assertNotSame($old, $new);
+            // fclose() turns the old handle into a closed resource: no descriptor is leaked.
+            self::assertFalse(is_resource($old));
+            self::assertTrue($connection->isConnected());
+        } finally {
+            $connection->close();
+            fclose($server);
+        }
+    }
+
     public function testReadFrameAcceptsFloatTimeout(): void
     {
         $connection = new StreamConnection('127.0.0.1', 5552);

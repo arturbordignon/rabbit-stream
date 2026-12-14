@@ -429,11 +429,36 @@ class StreamConnection
      * without a crypto method, and returns false on a stream that already has TLS
      * (GitHub #906). The stream is closed on every failure path.
      *
-     * @throws ConnectionException If the socket cannot be created or connected,
-     *                             or the TLS handshake fails
+     * Call it once per connection. While the connection is open, a second call
+     * throws instead of dialing again, so the open socket is neither leaked nor
+     * silently replaced. After a detected loss, a socket that is still held is
+     * closed before the new dial; close() also releases it (GitHub #1130).
+     *
+     * @throws ConnectionException If the connection is already open, if the socket
+     *                             cannot be created or connected, or the TLS
+     *                             handshake fails
      */
     public function connect(): void
     {
+        if ($this->connected && $this->stream !== null && is_resource($this->stream)) {
+            throw new ConnectionException(
+                "Already connected to {$this->host}:{$this->port}; call close() before connect()"
+            );
+        }
+        // A loss detected without close() (a select error, a dead resource)
+        // can leave the old socket here: free it before dialing (GitHub #1130).
+        if ($this->stream !== null) {
+            if (is_resource($this->stream)) {
+                try {
+                    fclose($this->stream);
+                } catch (\Throwable) {
+                    // The stream may already be closed.
+                }
+            }
+            $this->stream = null;
+            $this->connected = false;
+        }
+
         // A new connection has no close from an earlier connection.
         $this->serverCloseCode = null;
         $this->serverCloseReason = null;

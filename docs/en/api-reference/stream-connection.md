@@ -43,12 +43,14 @@ public function __construct(
 
 Establishes the TCP socket connection to the RabbitMQ server. With a `TlsConfig`, the `ssl://` transport completes the TLS handshake inside this call, within `$socketTimeout`. The stream is closed when `connect()` fails.
 
+Call it once per connection. While the connection is open, a second `connect()` throws `ConnectionException` and keeps the open socket; call `close()` first to dial again. After a detected loss, a socket that is still held is closed before the new dial, so no descriptor is leaked.
+
 ```php
 public function connect(): void
 ```
 
 **Throws:**
-- `ConnectionException` - If socket creation, connection or the TLS handshake fails, or if the stream cannot be put in non-blocking mode
+- `ConnectionException` - If the connection is already open, if socket creation, connection or the TLS handshake fails, or if the stream cannot be put in non-blocking mode
 
 **Example:**
 ```php
