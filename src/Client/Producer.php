@@ -149,6 +149,13 @@ class Producer implements ProducerInterface
      * @param float $closeConfirmDrainTimeout Seconds close() waits for in-flight
      *                          publish confirms before abandoning them; defaults
      *                          to DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT. Must be >= 0.
+     * @param int|null $sequenceFloor Lowest broker sequence to continue above, or
+     *                          null for none. Connection::createSuperStreamProducer()
+     *                          passes the sequence a 1.x client stored under the old
+     *                          derived partition name, so publishing ids continue above
+     *                          both it and the plain-name sequence (GitHub #931). The
+     *                          producer resumes at max(querySequence(), $sequenceFloor)
+     *                          + 1, on construction and after every re-declare.
      * @throws InvalidArgumentException If $redeclareTimeout or
      *                          $closeConfirmDrainTimeout is negative, or $name is longer
      *                          than 255 bytes.
@@ -175,6 +182,7 @@ class Producer implements ProducerInterface
         ?callable $onClose = null,
         ?LoggerInterface $logger = null,
         private readonly float $closeConfirmDrainTimeout = self::DEFAULT_CLOSE_CONFIRM_DRAIN_TIMEOUT,
+        private readonly ?int $sequenceFloor = null,
     ) {
         if ($this->redeclareTimeout < 0) {
             throw new InvalidArgumentException('redeclareTimeout must be >= 0');
@@ -385,7 +393,9 @@ class Producer implements ProducerInterface
         $this->staleCode = null;
         $this->redeclareCount++;
         // A recreated stream starts its dedup sequence from scratch; a leader
-        // move keeps it. Either way the broker knows best.
+        // move keeps it. Either way the broker knows best, except for the
+        // migration floor of a super-stream partition producer, which only
+        // ever raises the ids (#931).
         $this->initializePublishingId();
     }
 
@@ -393,6 +403,11 @@ class Producer implements ProducerInterface
     {
         if ($this->name !== null && $this->name !== '') {
             $sequence = $this->querySequence();
+            // A super-stream partition producer may have a 1.x sequence stored
+            // under a different reference; continue above both (#931).
+            if ($this->sequenceFloor !== null && $this->sequenceFloor > $sequence) {
+                $sequence = $this->sequenceFloor;
+            }
             $this->publishingId = $sequence + 1;
         }
     }
@@ -784,6 +799,23 @@ class Producer implements ProducerInterface
     }
 
     /**
+     * Report the in-flight publishes as lost after a ConnectionException.
+     *
+     * The ConnectionException is the failure the caller reconnects on, so a
+     * throwing lost-publish callback is only logged (by failAllPending()) and
+     * must not replace it (GitHub #979) — the same rule close() applies to a
+     * failed DeletePublisher exchange.
+     */
+    private function failPendingAfterConnectionLoss(ConnectionException $cause): void
+    {
+        try {
+            $this->failAllPending(self::CONNECTION_LOST_ERROR_CODE, $cause->getMessage());
+        } catch (\Throwable) {
+            // failAllPending() has already logged the callback exception.
+        }
+    }
+
+    /**
      * Drain PublishConfirm/PublishError frames for messages published before
      * close(). Runs while the confirm callback is still registered so the
      * frames decrement pendingConfirms instead of being dropped.
@@ -858,7 +890,7 @@ class Producer implements ProducerInterface
                 $this->connection->readLoop(maxFrames: 1, timeout: $remaining);
             } catch (ConnectionException $e) {
                 if (!$this->connection->isConnected()) {
-                    $this->failAllPending(self::CONNECTION_LOST_ERROR_CODE, $e->getMessage());
+                    $this->failPendingAfterConnectionLoss($e);
                 }
                 throw $e;
             }
@@ -888,11 +920,17 @@ class Producer implements ProducerInterface
      * still arrive on a later waitForConfirms()/readLoop().
      *
      * An exception thrown by a user callback reaches the caller after every
-     * callback of that frame ran.
+     * callback of that frame ran. The exception of a confirming frame is the one
+     * the caller gets; when the connection is lost, the ConnectionException wins
+     * instead: every in-flight publish is still reported as lost through
+     * onConfirm, and an exception thrown by that callback is logged, not
+     * rethrown (GitHub #979).
      *
      * @param float $timeout Maximum seconds to wait for the outstanding confirms.
      * @throws TimeoutException If confirms are still outstanding when $timeout expires.
-     * @throws ConnectionException If the socket is not connected or a read fails.
+     * @throws ConnectionException If the socket is not connected or a read fails; this
+     *                       is the exception the caller gets even when the lost-publish
+     *                       callback throws.
      * @throws DeserializationException If a PublishConfirm/PublishError or
      *                       other frame read while waiting cannot be deserialized.
      * @throws ProtocolException If a server-push frame read while waiting has
@@ -912,7 +950,7 @@ class Producer implements ProducerInterface
             }
         } catch (ConnectionException $e) {
             if (!$this->connection->isConnected()) {
-                $this->failAllPending(self::CONNECTION_LOST_ERROR_CODE, $e->getMessage());
+                $this->failPendingAfterConnectionLoss($e);
             }
             throw $e;
         }

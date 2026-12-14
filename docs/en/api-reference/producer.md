@@ -52,7 +52,7 @@ $producer = $connection->createProducer(
 | `$redeclareTimeout` | `float` | No | How long (seconds) a publish keeps retrying `DeclarePublisher` after a `MetadataUpdate` dropped the publisher; default `5.0`. `0` fails on the first attempt. Must be `>= 0`. See [isStale()](#isstale). |
 | `$closeConfirmDrainTimeout` | `float` | No | How long `close()` waits for in-flight publish confirms before abandoning them; default `2.0` seconds. Must be `>= 0`. |
 
-The underlying `Producer` constructor also takes an optional `$onClose` callback (called with the publisher id once `close()` has run, so the owning `Connection` can reclaim it) and an optional `$logger` (`LoggerInterface`, defaults to `NullLogger`); `Connection` supplies both, so they are not part of `createProducer()`.
+The underlying `Producer` constructor also takes an optional `$onClose` callback (called with the publisher id once `close()` has run, so the owning `Connection` can reclaim it) and an optional `$logger` (`LoggerInterface`, defaults to `NullLogger`); `Connection` supplies both, so they are not part of `createProducer()`. It also takes an optional `$sequenceFloor` (`?int`) that `Connection::createSuperStreamProducer()` sets for the 1.x migration (#931): a named producer then resumes at `max(querySequence(), $sequenceFloor) + 1`. Set it only when you build partition producers yourself.
 
 ### Examples
 
@@ -243,6 +243,7 @@ None
 - `ProtocolException` - If the `DeletePublisher` response has an unexpected version or command
 - `TimeoutException` - If the `DeletePublisher` response does not arrive in time
 - An exception thrown by a user callback during the `DeletePublisher` exchange also reaches the caller. `close()` rethrows that exception.
+- A lost-publish callback (`onConfirm`) that throws while a connection loss is reported during the `DeletePublisher` exchange or the confirm drain is logged, and `close()` rethrows the original `ConnectionException` instead, as [`waitForConfirms()`](#waitforconfirms) does (#979).
 
 #### Example
 
@@ -300,7 +301,7 @@ public function waitForConfirms(float $timeout = 5.0): void
 #### Exceptions
 
 - `TimeoutException` - If timeout is reached before all confirms received
-- `ConnectionException` - If the socket is not connected or a read fails
+- `ConnectionException` - If the socket is not connected or a read fails. This is also the exception the caller gets when the connection is lost and the `onConfirm` callback throws for a lost publish
 - `DeserializationException` - If a `PublishConfirm`/`PublishError` or other frame read while waiting cannot be deserialized
 - `ProtocolException` - If a server-push frame read while waiting has an unexpected version or command
 
@@ -326,6 +327,7 @@ try {
 - Returns immediately if there are no pending confirms
 - Internally calls `connection->readLoop()` to process incoming frames
 - The `onConfirm` callback is invoked during this call
+- When the connection is lost, every in-flight publish is reported once through `onConfirm` as failed, and the original `ConnectionException` is rethrown. An exception thrown by that callback is logged, not rethrown, so reconnect logic is not skipped (#979)
 - Does not guarantee message delivery if connection drops during wait
 
 ---
