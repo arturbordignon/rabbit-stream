@@ -1775,6 +1775,53 @@ class StreamConnectionTest extends TestCase
         fclose($serverSocket);
     }
 
+    public function testServerCloseStillClosesWhenTheCloseResponseWriteTimesOutWithZeroBytes(): void
+    {
+        [$serverSocket, $clientSocket] = $this->createSocketPair();
+
+        $connection = new StreamConnection('127.0.0.1', 5552, socketTimeout: 0.2);
+        $this->injectSocket($connection, $clientSocket);
+        $lost = 0;
+        $connection->registerConnectionLostHandler(1, static function () use (&$lost): void {
+            $lost++;
+        });
+
+        // The peer never reads, so filling the client's send buffer makes the
+        // CloseResponse write time out without writing a byte (GitHub #1132).
+        $chunk = str_repeat("\0", 65536);
+        for ($i = 0; $i < 1024; $i++) {
+            $written = @fwrite($clientSocket, $chunk);
+            if ($written === false || $written === 0) {
+                break;
+            }
+        }
+
+        $reason = 'Server shutting down';
+        $close = pack('N', 42) . pack('n', 0x0002) . pack('n', strlen($reason)) . $reason;
+        fwrite($serverSocket, $this->buildFrame(0x0016, 1, $close));
+
+        try {
+            $connection->readLoop(maxFrames: 1, timeout: 1.0);
+            self::fail('Expected the CloseResponse write to time out');
+        } catch (TimeoutException) {
+            // The write's own exception still reaches the caller.
+        }
+
+        $this->assertFalse($connection->isConnected());
+        $this->assertFalse(is_resource($clientSocket));
+        $this->assertSame(1, $lost);
+
+        try {
+            $connection->readLoop(maxFrames: 1, timeout: 0.1);
+            self::fail('Expected ConnectionException on the closed connection');
+        } catch (ConnectionException $e) {
+            $this->assertSame(0x0002, $e->getServerCloseCode());
+            $this->assertStringContainsString($reason, $e->getMessage());
+        }
+
+        fclose($serverSocket);
+    }
+
     public function testDispatchMetadataUpdateInvokesRegisteredCallback(): void
     {
         [$serverSocket, $clientSocket] = $this->createSocketPair();
