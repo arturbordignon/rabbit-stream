@@ -584,11 +584,13 @@ foreach ($markdownFiles as $markdownFile) {
                 continue;
             }
             if (preg_match('/^\s*(```+|~~~+)\s*([^\s`]*)/', $line, $matches)) {
-                $tag = strtolower($matches[2]);
+                // The whole info string, not only its first word: ```php docs-lint-ignore
+                // names the language first and the opt-out after it (#1119).
+                $info = strtolower($matches[2] . substr($line, strlen($matches[0])));
                 $fence = $matches[1];
                 $fenceStart = $lineIndex + 2;
                 $fenceText = [];
-                $ignore = $ignoreNextFence || str_contains($tag, 'docs-lint-ignore');
+                $ignore = $ignoreNextFence || str_contains($info, 'docs-lint-ignore');
                 $ignoreNextFence = false;
                 if ($ignore) {
                     $fence = 'ignored:' . $fence;

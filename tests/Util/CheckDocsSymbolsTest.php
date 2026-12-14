@@ -181,6 +181,35 @@ class CheckDocsSymbolsTest extends TestCase
         $this->assertStringContainsString('All class references and named constructor arguments', $stdout);
     }
 
+    public function testDocsLintIgnoreAfterThePhpTagSkipsTheFence(): void
+    {
+        $fence = static fn (string $tag): string => implode("\n", [
+            $tag,
+            'use CrazyGoat\\RabbitStream\\Missing\\Ghost;',
+            'new Ghost(unknown: true);',
+            '```',
+            '',
+        ]);
+        $ignored = $this->makeDocs([
+            'guide/space.md' => $fence('```php docs-lint-ignore'),
+            'guide/tilde.md' => str_replace('```', '~~~', $fence('```PHP   docs-lint-ignore')),
+            'guide/alone.md' => $fence('```docs-lint-ignore'),
+        ]);
+
+        [$exit, , $stderr] = $this->runGate($ignored);
+
+        $this->assertSame(0, $exit, $stderr);
+
+        // The same fence without the opt-out is still checked.
+        [$exit, , $stderr] = $this->runGate($this->makeDocs(['guide/checked.md' => $fence('```php')]));
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString(
+            'guide/checked.md:2: unknown class CrazyGoat\\RabbitStream\\Missing\\Ghost',
+            $stderr
+        );
+    }
+
     public function testUnknownNamespaceInUseIsNotTreatedAsClass(): void
     {
         $docs = $this->makeDocs([

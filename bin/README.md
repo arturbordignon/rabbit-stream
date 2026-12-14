@@ -101,7 +101,8 @@ The script walks every `*.md` file below the docs root and reports:
 
 Only fenced blocks tagged `php` are parsed; other fences are ignored. A fence that shows
 deliberately illustrative code can opt out by putting `<!-- docs-lint: ignore -->` on the
-line immediately before the opening fence.
+line immediately before the opening fence, or by adding `docs-lint-ignore` to the fence's info
+string after the language (` ```php docs-lint-ignore `). The whole info string is read (#1119).
 
 The ignore applies to that fence only. Class references outside fences are always checked;
 only fence contents can be ignored.
