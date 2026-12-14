@@ -926,7 +926,7 @@ empty stream, `first()`, `last()` and `next()` all answer `0`, while
 - `UnexpectedResponseException` - If the server returns an unexpected response
 - `InvalidArgumentException` - If the serialized request exceeds the negotiated outgoing frame size
 - `ConnectionException` - If the socket is not connected or a write or read fails; a broker whose command versions were not negotiated closes the connection on the unknown frame
-- `DeserializationException` - If the response frame cannot be deserialized
+- `DeserializationException` - If the response frame cannot be deserialized, or its OffsetType is not 4 (offset)
 - `TimeoutException` - If the response does not arrive in time
 
 #### Notes

@@ -319,8 +319,8 @@ class ResponseBuilderTest extends TestCase
             'RESOLVE_OFFSET_SPEC_RESPONSE' => [
                 0x801f,
                 ResolveOffsetSpecResponseV1::class,
-                // correlationId + responseCode OK + offsetType (uint16) + offset (uint64)
-                pack('N', 1) . pack('n', 0x0001) . pack('n', 1) . pack('J', 0),
+                // correlationId + responseCode OK + offsetType 4 (offset, uint16) + offset (uint64)
+                pack('N', 1) . pack('n', 0x0001) . pack('n', 4) . pack('J', 0),
             ],
         ];
     }

@@ -315,6 +315,8 @@ OffsetType:     uint16 (always 4 = offset)
 offset:         uint64 (resolved offset value)
 ```
 
+RabbitMQ always answers OffsetType 4. The client rejects any other value with `DeserializationException`, so a timestamp or another type is never returned as an offset.
+
 **Response Fields:**
 | Field | Type | Description |
 |-------|------|-------------|
