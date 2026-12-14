@@ -27,7 +27,10 @@ const API_NAMESPACE_PREFIX = 'CrazyGoat\\RabbitStream\\';
 const API_INTERNAL_DIRECTORY = 'Internal/';
 const API_ALLOW_LIST = 'api-breaks.txt';
 
-exit(runApiSignatureCheck($argv ?? []));
+// Runs only as the entry script, so a test can load the helpers below (#1138).
+if (get_included_files()[0] === __FILE__) {
+    exit(runApiSignatureCheck($argv ?? []));
+}
 
 /** @param list<string> $argv */
 function runApiSignatureCheck(array $argv): int
@@ -384,8 +387,8 @@ function classNamesIn(string $srcDir): array
         if (!$file instanceof SplFileInfo || !$file->isFile() || $file->getExtension() !== 'php') {
             continue;
         }
-        $relative = substr($file->getPathname(), strlen($srcDir) + 1, -strlen('.php'));
-        if (str_starts_with($relative, API_INTERNAL_DIRECTORY)) {
+        $relative = publicTypePath($file->getPathname(), $srcDir);
+        if ($relative === null) {
             continue;
         }
         $names[] = API_NAMESPACE_PREFIX . str_replace('/', '\\', $relative);
@@ -393,6 +396,18 @@ function classNamesIn(string $srcDir): array
     sort($names);
 
     return $names;
+}
+
+/**
+ * The path of a PHP file under $srcDir, relative to it, with `/` separators and
+ * without `.php` (`Api/Client`), or null for a file under Internal/. A Windows
+ * pathname uses `\`, so it is normalised before the Internal/ check (#1138).
+ */
+function publicTypePath(string $pathname, string $srcDir): ?string
+{
+    $relative = str_replace('\\', '/', substr($pathname, strlen($srcDir) + 1, -strlen('.php')));
+
+    return str_starts_with($relative, API_INTERNAL_DIRECTORY) ? null : $relative;
 }
 
 /** @return array<string, string> */

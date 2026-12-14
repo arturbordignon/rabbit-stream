@@ -280,6 +280,18 @@ class CheckApiSignatureTest extends TestCase
         $this->assertStringNotContainsString('BREAK', $stderr);
     }
 
+    public function testInternalDirectoryMatchesWhateverTheHostSeparator(): void
+    {
+        require_once dirname(__DIR__, 2) . '/bin/check-api-signature.php';
+
+        $this->assertNull(\publicTypePath('C:\\repo\\src\\Internal\\Helper.php', 'C:\\repo\\src'));
+        $this->assertNull(\publicTypePath('C:\\repo\\src\\Internal\\Codec\\Reader.php', 'C:\\repo\\src'));
+        $this->assertNull(\publicTypePath('/repo/src/Internal/Helper.php', '/repo/src'));
+        $this->assertSame('Api/Client', \publicTypePath('C:\\repo\\src\\Api\\Client.php', 'C:\\repo\\src'));
+        $this->assertSame('Api/Client', \publicTypePath('/repo/src/Api/Client.php', '/repo/src'));
+        $this->assertSame('InternalClient', \publicTypePath('/repo/src/InternalClient.php', '/repo/src'));
+    }
+
     public function testStillFailsWhenATypeOutsideInternalDirectoryIsTaggedInternal(): void
     {
         $changed = str_replace('run(int $value)', 'run(string $value)', self::TAGGED_CLIENT_V1);
