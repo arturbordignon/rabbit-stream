@@ -106,6 +106,17 @@ class Producer implements ProducerInterface
      */
     private array $linkedConfirmGroups = [];
 
+    /**
+     * Ids that close()'s drain timeout has already reported through onConfirm
+     * with DRAIN_TIMEOUT_ERROR_CODE. They stay in $pendingConfirms (#989), but
+     * no confirm can arrive for them after close(), so waitForConfirms() does
+     * not wait for them and a later connection loss does not report them again
+     * (GitHub #1101).
+     *
+     * @var array<int, true>
+     */
+    private array $reportedByDrainTimeout = [];
+
     private readonly ?\Closure $onConfirm;
 
     /** Called with the publisher id once close() has run, so the owning Connection can reclaim it (#388). */
@@ -294,13 +305,14 @@ class Producer implements ProducerInterface
      */
     private function failAllPending(int $code, string $reason): void
     {
-        $lost = array_keys($this->pendingConfirms);
+        $lost = array_keys(array_diff_key($this->pendingConfirms, $this->reportedByDrainTimeout));
         $lostCount = count($lost);
         if ($lostCount === 0) {
             return;
         }
 
-        $this->pendingConfirms = [];
+        // Ids the drain timeout already reported stay visible, as #989 decided.
+        $this->pendingConfirms = array_intersect_key($this->pendingConfirms, $this->reportedByDrainTimeout);
         $this->linkedConfirmGroups = [];
         $this->lostConfirmCount += $lostCount;
 
@@ -1024,6 +1036,7 @@ class Producer implements ProducerInterface
         // A local drain deadline is not proof that the connection is gone:
         // preserve the historical pending-ID view while recording that close()
         // can no longer observe their confirms.
+        $this->reportedByDrainTimeout = $this->pendingConfirms;
         $lost = array_keys($this->pendingConfirms);
         $lostCount = count($lost);
         $this->lostConfirmCount += $lostCount;
@@ -1059,13 +1072,13 @@ class Producer implements ProducerInterface
     }
 
     /**
-     * Run readLoop() until pendingConfirms reaches 0 or the deadline expires.
-     * Returns true when drained, false on timeout.
+     * Run readLoop() until no publish that can still be confirmed is pending,
+     * or the deadline expires. Returns true when drained, false on timeout.
      */
     private function drainUntilZero(float $timeout): bool
     {
         $deadline = microtime(true) + $timeout;
-        while (count($this->pendingConfirms) > 0) {
+        while ($this->awaitedConfirmCount() > 0) {
             $remaining = $deadline - microtime(true);
             if ($remaining <= 0) {
                 return false;
@@ -1081,6 +1094,19 @@ class Producer implements ProducerInterface
         }
 
         return true;
+    }
+
+    /**
+     * Pending publishes that can still be confirmed: every pending id except
+     * those close()'s drain timeout has already reported (GitHub #1101).
+     */
+    private function awaitedConfirmCount(): int
+    {
+        if ($this->reportedByDrainTimeout === []) {
+            return count($this->pendingConfirms);
+        }
+
+        return count(array_diff_key($this->pendingConfirms, $this->reportedByDrainTimeout));
     }
 
     /**
@@ -1101,7 +1127,9 @@ class Producer implements ProducerInterface
      * PublishConfirm/PublishError frames off the socket (dispatching them to
      * the onConfirm callback) until pendingConfirms reaches 0 or the deadline
      * passes. A timeout does not discard the outstanding confirms: they can
-     * still arrive on a later waitForConfirms()/readLoop().
+     * still arrive on a later waitForConfirms()/readLoop(). Ids that close()'s
+     * drain timeout already reported are not waited for and are never reported
+     * again, since no confirm can arrive for them (GitHub #1101).
      *
      * An exception thrown by a user callback reaches the caller after every
      * callback of that frame ran. The exception of a confirming frame is the one
@@ -1122,14 +1150,14 @@ class Producer implements ProducerInterface
      */
     public function waitForConfirms(float $timeout = 5.0): void
     {
-        if ($this->pendingConfirms === []) {
+        if ($this->awaitedConfirmCount() === 0) {
             return;
         }
 
         try {
             if (!$this->drainUntilZero($timeout)) {
                 throw new TimeoutException(
-                    'Timed out waiting for ' . count($this->pendingConfirms) . ' publish confirms'
+                    'Timed out waiting for ' . $this->awaitedConfirmCount() . ' publish confirms'
                 );
             }
         } catch (ConnectionException $e) {

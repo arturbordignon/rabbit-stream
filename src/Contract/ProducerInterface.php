@@ -108,6 +108,9 @@ interface ProducerInterface
     /**
      * Block until every outstanding publish has been confirmed or reported failed.
      *
+     * Ids that a close() drain timeout already reported are not waited for and
+     * are not reported again.
+     *
      * @param float $timeout Maximum seconds to wait for the outstanding confirms.
      * @throws TimeoutException If confirms are still outstanding when $timeout expires.
      * @throws ConnectionException If the socket is not connected or a read fails.

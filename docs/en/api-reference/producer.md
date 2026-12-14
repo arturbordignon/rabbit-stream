@@ -389,6 +389,7 @@ try {
 #### Notes
 
 - Returns immediately if there are no pending confirms
+- After a `close()` drain timeout, the stranded ids it reported are not waited for: no confirm can arrive for them, so a call that has nothing else to wait for returns immediately, and a lost connection does not report them a second time (#1101)
 - Internally calls `connection->readLoop()` to process incoming frames
 - The `onConfirm` callback is invoked during this call
 - When the connection is lost, every in-flight publish is reported once through `onConfirm` as failed, and the original `ConnectionException` is rethrown. An exception thrown by that callback is logged, not rethrown, so reconnect logic is not skipped (#979)
@@ -536,7 +537,8 @@ if ($producer->getLostConfirmCount() > 0) {
   use `Producer::DRAIN_TIMEOUT_ERROR_CODE` (`0x10001`) and are not removed from
   `getPendingConfirms()`. Each of these ids is also counted here.
 - The counter is not reset by `close()`; `close()` is idempotent, so it cannot
-  double-count.
+  double-count. A later `waitForConfirms()` does not report or count the
+  drain-timeout ids again either, even when the connection is lost (#1101).
 - After a drain timeout, the stranded ids are reported through `onConfirm` as
   failed with `Producer::DRAIN_TIMEOUT_ERROR_CODE` and are still visible through
   `getPendingConfirms()` after `close()`.

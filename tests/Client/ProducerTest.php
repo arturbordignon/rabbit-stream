@@ -2270,6 +2270,90 @@ class ProducerTest extends TestCase
         $this->assertCount(1, $logger->warningMessages(), 'the drain timeout still emits one warning');
     }
 
+    public function testWaitForConfirmsAfterCloseDrainTimeoutDoesNotWaitForReportedIds(): void
+    {
+        // GitHub #1101: after the drain timeout reported the stranded ids, waitForConfirms()
+        // waited the whole timeout for confirms that can no longer arrive, then threw.
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->any())->method('registerPublisher');
+        $connection->expects($this->any())->method('sendMessage');
+        $connection->method('isConnected')->willReturn(true);
+        $readLoopCalls = 0;
+        $connection->method('readLoop')->willReturnCallback(static function () use (&$readLoopCalls): int {
+            $readLoopCalls++;
+            usleep(1000); // a real readLoop() waits for a frame; keep the loop from spinning
+
+            return 0;
+        });
+
+        $reported = 0;
+        $producer = new Producer(
+            $connection,
+            'test-stream',
+            1,
+            onConfirm: static function () use (&$reported): void {
+                $reported++;
+            },
+            closeConfirmDrainTimeout: 0.05,
+        );
+        $producer->sendBatch(['m0', 'm1', 'm2']);
+        $producer->close();
+        $readsDuringClose = $readLoopCalls;
+
+        $started = microtime(true);
+        $producer->waitForConfirms(1.0);
+
+        $this->assertLessThan(0.5, microtime(true) - $started, 'nothing is left to wait for');
+        $this->assertSame($readsDuringClose, $readLoopCalls, 'waitForConfirms() reads no frame');
+        $this->assertSame(3, $reported, 'each stranded id is reported once, by close()');
+        $this->assertSame(3, $producer->getLostConfirmCount());
+        $this->assertSame(3, $producer->getPendingConfirms(), 'the ids stay visible (#989)');
+    }
+
+    public function testWaitForConfirmsAfterCloseDrainTimeoutDoesNotReportIdsAgainWhenTheSocketIsLost(): void
+    {
+        // GitHub #1101: with the socket lost after close(), waitForConfirms() used to report
+        // the same ids a second time with CONNECTION_LOST_ERROR_CODE and count them again.
+        $connection = $this->createProducerStreamConnectionMock();
+        $connection->expects($this->any())->method('registerPublisher');
+        $connection->expects($this->any())->method('sendMessage');
+        $socket = new \stdClass();
+        $socket->lost = false;
+        $connection->method('isConnected')->willReturnCallback(static fn(): bool => !$socket->lost);
+        $connection->method('readLoop')->willReturnCallback(static function () use ($socket): int {
+            if ($socket->lost) {
+                throw new ConnectionException('connection closed by peer');
+            }
+            usleep(1000); // a real readLoop() waits for a frame; keep the loop from spinning
+
+            return 0;
+        });
+
+        /** @var list<ConfirmationStatus> $statuses */
+        $statuses = [];
+        $producer = new Producer(
+            $connection,
+            'test-stream',
+            1,
+            onConfirm: static function (ConfirmationStatus $status) use (&$statuses): void {
+                $statuses[] = $status;
+            },
+            closeConfirmDrainTimeout: 0.05,
+        );
+        $producer->sendBatch(['m0', 'm1', 'm2']);
+        $producer->close();
+        $socket->lost = true;
+
+        $producer->waitForConfirms(0.1);
+
+        $this->assertCount(3, $statuses, 'each stranded id is reported once');
+        foreach ($statuses as $status) {
+            $this->assertSame(Producer::DRAIN_TIMEOUT_ERROR_CODE, $status->getErrorCode());
+        }
+        $this->assertSame(3, $producer->getLostConfirmCount(), 'the counter does not change');
+        $this->assertSame(3, $producer->getPendingConfirms(), 'the ids stay visible (#989)');
+    }
+
     public function testCloseDrainTimeoutKeepsReportingAfterAThrowingCallback(): void
     {
         // #919: a throwing onConfirm must not skip the other ids. Unlike the
