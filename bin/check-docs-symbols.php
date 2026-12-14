@@ -3,7 +3,7 @@
 /**
  * Check project class references and constructor named arguments in docs PHP fences.
  *
- * Usage: php bin/check-docs-symbols.php [docs-root [composer-json]]
+ * Usage: php bin/check-docs-symbols.php [docs-root [composer-json [source-root]]]
  * Mark an intentionally illustrative PHP fence with `<!-- docs-lint: ignore -->`
  * immediately before its opening fence, or add `docs-lint-ignore` to the fence tag.
  */
@@ -17,14 +17,15 @@ $repositoryRoot = dirname(__DIR__);
 // An explicitly passed docs-root argument is still honoured exactly as before.
 $docsRoot = $argv[1] ?? $repositoryRoot . '/docs/en';
 $composerFile = $argv[2] ?? $repositoryRoot . '/composer.json';
-$sourceRoot = $repositoryRoot . '/src';
+// The third argument lets a test point the scan at a source tree of its own (#1137).
+$sourceRoot = $argv[3] ?? $repositoryRoot . '/src';
 $autoload = $repositoryRoot . '/vendor/autoload.php';
 if (is_file($autoload)) {
     require_once $autoload;
 }
 
-if (!is_dir($docsRoot)) {
-    fwrite(STDERR, "Usage: php bin/check-docs-symbols.php [docs-root [composer-json]]\n");
+if (!is_dir($docsRoot) || !is_dir($sourceRoot)) {
+    fwrite(STDERR, "Usage: php bin/check-docs-symbols.php [docs-root [composer-json [source-root]]]\n");
     exit(2);
 }
 
@@ -56,6 +57,29 @@ $testNamespace = rtrim($testPrefix, '\\');
 $classes = [];
 /** @var array<string, true> $sourceDirectories */
 $sourceDirectories = [$testNamespace => true];
+$namespaceOfDirectory = static function (string $path) use ($sourceRoot): string {
+    $relativeDirectory = substr($path, strlen($sourceRoot));
+    while ($relativeDirectory !== '' && $relativeDirectory[0] === DIRECTORY_SEPARATOR) {
+        $relativeDirectory = substr($relativeDirectory, 1);
+    }
+    $directoryNamespace = str_replace(DIRECTORY_SEPARATOR, '\\', $relativeDirectory);
+
+    return $directoryNamespace === ''
+        ? 'CrazyGoat\\RabbitStream'
+        : 'CrazyGoat\\RabbitStream\\' . $directoryNamespace;
+};
+// A directory names its namespace whether or not it holds a PHP file yet, so the
+// docs can name a namespace whose directory is still empty (#1137).
+$sourceDirectories[$namespaceOfDirectory($sourceRoot)] = true;
+$sourceTree = new RecursiveIteratorIterator(
+    new RecursiveDirectoryIterator($sourceRoot, FilesystemIterator::SKIP_DOTS),
+    RecursiveIteratorIterator::SELF_FIRST
+);
+foreach ($sourceTree as $sourceEntry) {
+    if ($sourceEntry instanceof SplFileInfo && $sourceEntry->isDir()) {
+        $sourceDirectories[$namespaceOfDirectory($sourceEntry->getPathname())] = true;
+    }
+}
 $sourceFiles = new RecursiveIteratorIterator(
     new RecursiveDirectoryIterator($sourceRoot, FilesystemIterator::SKIP_DOTS)
 );
@@ -266,16 +290,6 @@ foreach ($sourceFiles as $sourceFile) {
             'parent' => $class['parent'],
         ];
     }
-
-    $relativeDirectory = substr($sourceFile->getPath(), strlen($sourceRoot));
-    while ($relativeDirectory !== '' && $relativeDirectory[0] === DIRECTORY_SEPARATOR) {
-        $relativeDirectory = substr($relativeDirectory, 1);
-    }
-    $directoryNamespace = str_replace(DIRECTORY_SEPARATOR, '\\', $relativeDirectory);
-    $namespace = $directoryNamespace === ''
-        ? 'CrazyGoat\\RabbitStream'
-        : 'CrazyGoat\\RabbitStream\\' . $directoryNamespace;
-    $sourceDirectories[$namespace] = true;
 }
 
 foreach ($classes as $className => $class) {

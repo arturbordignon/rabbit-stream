@@ -297,13 +297,67 @@ class CheckDocsSymbolsTest extends TestCase
         $this->assertStringContainsString('has no autoload-dev PSR-4 prefix', $stderr);
     }
 
+    public function testAcceptsANamespaceWhoseSourceDirectoryHasNoPhpFileYet(): void
+    {
+        $source = $this->makeSourceTree();
+        mkdir($source . '/Internal/Codec', 0777, true);
+        $docs = $this->makeDocs([
+            'guide/architecture.md' => "| `CrazyGoat\\RabbitStream\\Internal\\` | not public API |\n"
+                . "| `CrazyGoat\\RabbitStream\\Internal\\Codec\\` | nested and empty too |\n",
+        ]);
+
+        [$exit, $stdout, $stderr] = $this->runGate($docs, dirname(__DIR__, 2) . '/composer.json', $source);
+
+        $this->assertSame(0, $exit, $stderr);
+        $this->assertStringContainsString('resolve', $stdout);
+    }
+
+    public function testStillFailsOnANamespaceWithNoSourceDirectory(): void
+    {
+        $source = $this->makeSourceTree();
+        mkdir($source . '/Internal');
+        $docs = $this->makeDocs([
+            'guide/architecture.md' => "See `CrazyGoat\\RabbitStream\\Missing\\`.\n",
+        ]);
+
+        [$exit, , $stderr] = $this->runGate($docs, dirname(__DIR__, 2) . '/composer.json', $source);
+
+        $this->assertSame(1, $exit);
+        $this->assertStringContainsString(
+            'guide/architecture.md:1: unknown class CrazyGoat\\RabbitStream\\Missing',
+            $stderr
+        );
+    }
+
+    public function testFailsWithUsageWhenTheSourceRootIsMissing(): void
+    {
+        $docs = $this->makeDocs(['guide/example.md' => "Nothing here.\n"]);
+
+        $composer = dirname(__DIR__, 2) . '/composer.json';
+        [$exit, , $stderr] = $this->runGate($docs, $composer, $docs . '/no-such-src');
+
+        $this->assertSame(2, $exit);
+        $this->assertStringContainsString('[source-root]', $stderr);
+    }
+
+    /** A source tree with one class, Api\\Client, outside the repository's src/. */
+    private function makeSourceTree(): string
+    {
+        return $this->makeDocs([
+            'Api/Client.php' => "<?php\n\nnamespace CrazyGoat\\RabbitStream\\Api;\n\nclass Client\n{\n}\n",
+        ]);
+    }
+
     /** @return array{int, string, string} */
-    private function runGate(string $docs, ?string $composer = null): array
+    private function runGate(string $docs, ?string $composer = null, ?string $source = null): array
     {
         $script = dirname(__DIR__, 2) . '/bin/check-docs-symbols.php';
         $command = [PHP_BINARY, $script, $docs];
         if ($composer !== null) {
             $command[] = $composer;
+        }
+        if ($source !== null) {
+            $command[] = $source;
         }
         $process = proc_open(
             $command,

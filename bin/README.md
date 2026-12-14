@@ -93,7 +93,8 @@ without an edit here.
 
 The script walks every `*.md` file below the docs root and reports:
 
-- a `CrazyGoat\RabbitStream\...` reference that names no class or namespace in `src/`,
+- a `CrazyGoat\RabbitStream\...` reference that names no class or namespace in `src/`. Every
+  directory under `src/` names a namespace, even before it holds a PHP file (#1137),
 - a `new ClassName(...)` call that uses a named argument the constructor does not declare,
 - a `new` call whose class is neither imported, fully qualified, nor on the short
   `$allowedUnqualifiedClasses` list at the top of the script. The fence cannot be checked in
@@ -110,6 +111,7 @@ only fence contents can be ignored.
 php bin/check-docs-symbols.php                  # docs/en and the repository composer.json
 php bin/check-docs-symbols.php path/to/docs     # another docs root
 php bin/check-docs-symbols.php docs custom.json # another composer file
+php bin/check-docs-symbols.php docs composer.json path/to/src # another source tree (used by the tests)
 ```
 
 Exit codes: `0` every class and named argument resolves, `1` an unknown class, unknown named
