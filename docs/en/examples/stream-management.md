@@ -6,35 +6,39 @@ This document provides complete, working examples for managing RabbitMQ Streams.
 
 ### Creating and Deleting a Stream
 
+<!-- docs-lint: example examples/stream_management_basic_operations.php -->
 ```php
 <?php
+
+declare(strict_types=1);
 
 use CrazyGoat\RabbitStream\Client\Connection;
 
 require_once __DIR__ . '/../vendor/autoload.php';
 
 // Create connection
+$host = getenv('RABBITMQ_HOST') ?: '127.0.0.1';
+$port = (int)(getenv('RABBITMQ_PORT') ?: 5552);
 $connection = Connection::create(
-    host: '127.0.0.1',
-    port: 5552,
+    host: $host,
+    port: $port,
     user: 'guest',
     password: 'guest',
     vhost: '/'
 );
 
 try {
-    $streamName = 'example-stream';
-    
+    $streamName = 'example-management-' . bin2hex(random_bytes(4));
+
     // Create a simple stream
     echo "Creating stream '$streamName'...\n";
     $connection->createStream($streamName);
     echo "Stream created successfully\n";
-    
+
     // Clean up
     echo "Deleting stream...\n";
     $connection->deleteStream($streamName);
     echo "Stream deleted successfully\n";
-    
 } finally {
     $connection->close();
 }
